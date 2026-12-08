@@ -82,7 +82,13 @@ def main():
         return
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        try:
+            if "--cloud" in sys.argv:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            else:
+                browser = p.chromium.launch(headless=True)
+        except Exception:
+            browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
         if "--cloud" in sys.argv:
