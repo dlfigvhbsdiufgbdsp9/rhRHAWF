@@ -15,6 +15,7 @@ Start:
 """
 
 import os
+import re
 import random
 import sys
 import time
@@ -26,13 +27,14 @@ URL = ("https://pf.camps.digital/#/termin-tabelle?pf-anbieter-id=3&pf-subdomain=
        "&pf-host-id=15D&pf-theme-color=0097db&pf-bg-color=fafafa&destination_id=330")
 
 # Woran das Skript die richtige Zeile erkennt (erster Treffer zählt)
-CODE = "27-330-02WJ"   # Reise mit Bus-Abfahrt 01.01.27, Rückkehr 08.01.
+CODE_RE = r"27-(?:GER)?330-02WJ"   # Reise 01.01.-08.01.27
+ANY_CODE_RE = r"27-(?:GER)?330-\d+WJ"
 
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "yst-zillertal-0201-k7f3q9")   # in der ntfy-App genau dieses Topic abonnieren
 CHECK_INTERVALL_MIN = 5
 
 AUSGEBUCHT = ["ausgebucht", "ausverkauft", "warteliste", "belegt", "voll", "auf anfrage"]
-FREI = ["buchen", "verfügbar", "anmelden"]
+FREI = ["buchen", "wenige plätze", "verfügbar", "anmelden"]
 
 
 def ntfy(titel: str, text: str, prio: str = "urgent"):
@@ -46,18 +48,26 @@ def ntfy(titel: str, text: str, prio: str = "urgent"):
 
 
 def hole_zeile(page) -> str:
-    """Lädt das Widget und gibt den Textblock rund um den 02.01.-Termin zurück."""
+    """Lädt das Widget und gibt den Textblock NUR deiner Reise zurück."""
     page.goto(URL, wait_until="networkidle", timeout=60000)
-    page.wait_for_timeout(3000)
+    try:
+        page.wait_for_function(
+            "() => /27-(GER)?330-02WJ/.test(document.body.innerText)", timeout=20000)
+    except Exception:
+        pass
+    page.wait_for_timeout(1000)
     text = page.inner_text("body")
     open("letzter_stand.txt", "w", encoding="utf-8").write(text)  # zum Nachschauen
     zeilen = [z.strip() for z in text.splitlines() if z.strip()]
     for i, z in enumerate(zeilen):
-        if CODE in z:
-            # Der Code steht am Anfang einer Tabellenzeile: lesen bis zum nächsten Code
-            ende = min(i + 15, len(zeilen))
-            for j in range(i + 1, min(i + 15, len(zeilen))):
-                if "27-330-" in zeilen[j]:
+        if re.search(CODE_RE, z):
+            ende = min(i + 14, len(zeilen))
+            for j in range(i + 1, ende):
+                # Zeile deiner Reise endet nach dem Hinweis "Bei Eigenanreise ..."
+                if zeilen[j].startswith("Bei Eigenanreise"):
+                    ende = j + 1
+                    break
+                if re.search(ANY_CODE_RE, zeilen[j]):
                     ende = j
                     break
             return " | ".join(zeilen[i:ende])
@@ -109,7 +119,7 @@ def main():
             browser.close()
             return
 
-        letzte_zeile, letzter_status, fehler = None, None, 0
+        letzte_zeile, letzter_status, fehler, unbekannt_n = None, None, 0, 0
         print(f"Überwache Termin 02.01.-08.01. alle ~{CHECK_INTERVALL_MIN} Min. (Strg+C beendet)")
         while True:
             try:
@@ -117,6 +127,16 @@ def main():
                 status = bewerte(zeile)
                 fehler = 0
                 print(time.strftime("%H:%M:%S"), status, "|", zeile[:120])
+
+                if status == "unbekannt":
+                    unbekannt_n += 1
+                    if unbekannt_n == 6:
+                        ntfy("Platzwächter: Termin nicht gefunden",
+                             "Der Termin wurde 6x hintereinander nicht auf der Seite gefunden. "
+                             "Bitte prüfen.", "high")
+                    time.sleep(60)
+                    continue
+                unbekannt_n = 0
 
                 if letzte_zeile is None:
                     ntfy("Platzwächter läuft",
